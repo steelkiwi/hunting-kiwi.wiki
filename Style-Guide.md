@@ -198,7 +198,7 @@ If you feel that the code would be much easier to read with braces, though, you 
 
 It's OK to have braces in one branch of an if..else construct, and not another:
 
-```
+```javascript
 if (widgetMarketOpen) {
   buyWidgets();
   sellWidgets();
@@ -262,3 +262,233 @@ This goes both for actual JavaScript keywords, as well as random words don't cur
 Reserve `undefined` to mean "argument not provided" or "no such key in object", or for cases where `null` would signify some other valid value. Use `null` in other cases, especially the case where a variable's type is "Foo or nothing", eg, "`Array<String>` or `null`", "`String` or `null`" (analogous to `NULL` in C, `null` in SQL, `foo option` in ML...)
 
 Note that `undefined` is not a valid EJSON or JSON value, while `null` is.
+
+
+## An uncaught exception is a bug
+
+If a user of our software sees a stack trace, that's a bug in our software. (Unless of course the exception came from code they wrote, rather than code we wrote!)
+
+That means that it's perfectly OK to throw exceptions to handle conditions that indicate a bug in our code.
+
+```javascript
+// `count` must be positive or zero
+var printSpam = function (count) {
+  if (count < 0)
+    throw new Error("negative count?");
+  for (var i = 0; i < count; i++)
+    console.log("spam!");
+};
+```
+
+However, in all other cases where you call a function that could throw an exception, you must have a clear and specific plan for handling that exception, and that plan should be immediately evident to the reader of your code. For example, if we are trying to open a file and that file doesn't exist, that's not a bug (unless we have some reason to know for certain that the file exists) and must not result in an uncaught exception. It's an _error condition_ and should (ultimately) result in a helpful error message being printed for the user.
+
+
+## Never close over loop variables
+
+This code is broken:
+
+```javascript
+for (var a in foo) {
+  stuff.push(function () { console.log(a); }); // Broken
+}
+_.each(stuff, function (f) { f(); });
+```
+
+If foo is `{ x:1, y:2, z:3 }`, it will print 'z' three times, because all three functions created inside the loop point at the same instance of the variable `a`, which will have the value it has at the end of the loop. This fix won't help:
+
+```javascript
+for (var a in foo) {
+  var x = a;
+  stuff.push(function () { console.log(x); }); // Still broken
+}
+_.each(stuff, function (f) { f(); });
+```
+
+because Javascript has only one scope per function (it is as if it floats the definition of `x` up to the beginning of the nearest enclosing function). You will need to do something more aggressive:
+
+```javascript
+// Use bind
+var func = function (x) { console.log(x); };
+for (var a in foo) {
+  stuff.push(_.bind(func, null, a)); // Works
+}
+_.each(stuff, function (f) {f();});
+
+// Or a higher-order function
+var makeFunc = function (x) { return function () { console.log(x); }; };
+for (var a in foo) {
+  stuff.push(makeFunc(a)); // Works
+}
+_.each(stuff, function (f) {f();});
+
+// Or put the relevant part of the loop body in a separate function
+var addFunc = function (x) {stuff.push(function () {console.log(x);})};
+for (var a in foo) {
+  addFunc(a); // Works
+}
+_.each(stuff, function (f) { f(); });
+
+// Or don't use a native loop
+_.each(_.keys(a), function (x) {
+  stuff.push(function () { console.log(x); }); // Works
+});
+_.each(stuff, function (f) { f(); });
+
+// Or refactor to avoid
+for (var a in foo) {
+  console.log(a);
+}
+```
+
+Often, none of these alternatives will look very good. Use your discretion and creativity.
+
+
+## Equality Testing
+
+Always use `===`, not `==`.
+
+If you want to compare a number to a string version of said number, use `x === parseInt(y)`, `x.toString() === y`, or `x === +y`. It is much more clear what is going on. (Note that those alternatives differ in how they handle non-numeric characters or leading zeros in the string. Only the third alternative gets all the edge cases right.)
+
+
+## Coercion to boolean
+
+If you have a value that could be truthy or falsey, and you want to convert it to `true` or `false`, the preferred idiom is `!!`:
+
+```javascript
+var getStatus = function () {
+  // Return status (a non-empty string) if available, else null
+};
+
+var isStatusAvailable = function () {
+  return !! getStatus();
+};
+```
+
+
+## `||` for default values
+
+`||` is handy for introducing default values:
+
+```javascript
+this.name = this.name || "Anonymous";
+
+_.each(this.items || [], function () { ... });
+```
+
+But be careful. This doesn't work if `false` is a valid value.
+
+
+## `&&` for conditional function calls
+
+`&&` can be handy when conditionally calling a function for its value:
+
+```javascript
+// Preferred
+return event && handleEvent(event);
+
+// Not preferred
+return event ? handleEvent(event) : null;
+```
+
+
+## ``a && b || c``
+
+This is an idiom borrowed from Python. It does the same thing as `a ? b : c`, except that if `a` and `b` are both `false`, it returns `c`. You should use `a && b || c` only where `a ? b : c` won't do the job.
+
+```javascript
+// If we have a name, return the entry for it in Template, if any. Otherwise return {}.
+return name && Template[name] || {};
+
+// This is subtly different. It will return undefined if name is truthy but isn't present in Template.
+return name ? Template[name] : {};
+```
+
+Take a moment to convince yourself that `a && b || c` works as advertised, then memorize its behavior and don't give it another thought.
+
+
+## Keyword arguments with `options`
+
+If a function takes a lot of arguments, especially if many of those arguments are optional, or several of the arguments are functions, don't try to put all of the arguments in the function's signature. Instead, add a final argument, `options`.
+
+```javascript
+var makeCube = function (owner, options) {
+  // Provide default values for the options.
+  options = _.extend({
+    color: 'grey',
+    weight: 1.0,
+    material: 'aluminum',
+    onRender: function () {},
+    onDestroy: function () {}
+  }, options);
+
+  console.log(owner + ", here is your " + options.color + "cube.");
+  options.onRender();
+  ...
+});
+```
+
+Keep the most important arguments in the signature (eg, `owner` above). Ideally, the arguments in the signature are the "cake" (the main substance and structure of the operation), and the options are the "icing" (frills and modifiers).
+
+However, this is just a guideline. You should do whatever will make life easiest for the person calling the function. Consider the situation from their point of view. What are they trying to accomplish by calling your function? What will make the callsite look clearest to someone reading the code a year later who doesn't understand it?
+
+Avoid passing an entire `options` argument received by one function to another function just because they have a vaguely similar interface. It makes it very hard to tell what options a given function takes. Generally, every option used by a function should be explicitly mentioned somewhere in the function's body itself.
+
+```javascript
+var foo = function (x, options) {
+  // BAD:
+  foo("y", options);
+  // BAD:
+  foo("y", _.extend({ z: 1 }, options);
+  // GOOD:
+  foo("y", {
+    z: 1,
+    a: options.a,
+    b: options.b
+  });
+  // GOOD:
+  foo("y", _.pick(options, 'a', 'b'));
+};
+```
+
+
+## Error objects
+
+All errors that are thrown or passed to callbacks should all be instances of `Error`. They should not be instances of `Meteor.Error` unless they are errors meant to go over the wire via DDP. That is, only use a `Meteor.Error` to specifically tell the client something, not to indicate a programming error or an unexpected condition in common code.
+
+
+## Functions should be consistent about whether they return a value
+
+Either: all `return`s in a function should either explicitly return a value (perhaps `undefined`), and function should end with an explicit `return` or `throw`; or there should be no `return`s in the function which return a value.
+
+```javascript
+var BAD1 = function () {
+  if (x)
+    return 5;
+};
+var BAD2 = function () {
+  if (x)
+    return;
+  return 5;
+};
+var GOOD1 = function () {
+  if (x)
+    return 5;
+  throw Error("Nope");
+};
+var GOOD2 = function () {
+  if (x)
+    return 5;
+  return undefined;
+};
+```
+
+
+## Generate error messages on the client, not on the server
+
+Say you have a server method that can fail in one of three ways: "No such user", "Site doesn't exist", or "Access denied".
+
+Right: In the event of failure, the server returns a symbolic error code, 'no-such-user', 'site-not-found', or 'access-denied'. The client then looks up that error code in a table to get an appropriate message and displays it to the user.
+
+Wrong: The server returns an error string, such as "No such user", "Site doesn't exist", or "Access denied", which the client prints. This creates multiple problems. First, what if in the future the client wants to make a decision based on the error returned? (For example, a client might want to create the site if it doesn't exist, or try to log in as an administrator if access was denied.) Second, it complicates internationalization (the user's language code would have to be sent to the server so that it could return error messages in the appropriate language, requiring a protocol change, whereas constructing the error on the client does not block internationalization on a protocol change).
+
+Wrong: The server returns a HTTP-style status code and message, such as "403 Access Denied" or "404 No Such User". HTTP just doesn't define enough status codes for them to be a viable alternative to string codes like "site-not-found". For example, if 404 is used to represent the 'no-such-user' condition, what's left to represent 'site-not-found'?
